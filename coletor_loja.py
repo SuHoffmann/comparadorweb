@@ -21,6 +21,25 @@ SESSAO = requests.Session()
 SESSAO.headers.update(CABECALHOS)
 RE_ANO = re.compile(r"\b(?:19|20)\d{2}\b")
 RE_ANO_PAR = re.compile(r"\b(?:19|20)\d{2}\s*/\s*((?:19|20)\d{2})\b")
+# Ano com 2 dígitos, tipo "17/18" (usado por alguns sites, ex.: Biguaçu Veículos)
+RE_ANO_CURTO = re.compile(r"(?<![\d/.,])(\d{2})\s*/\s*(\d{2})(?![\d/.,])")
+# Ano no fim do link do carro, ex.: .../nissan-march-s-1-0-12v-flex-5p-2018
+RE_ANO_URL = re.compile(r"[-_/]((?:19|20)\d{2})/?$")
+
+
+def ano_curto(texto):
+    """Converte '17/18' em '2018' (fica com o ano modelo, o segundo número)."""
+    for m in RE_ANO_CURTO.finditer(texto or ""):
+        fab, mod = int(m.group(1)), int(m.group(2))
+        if not (0 <= mod - fab <= 1 or (fab == 99 and mod == 0)):
+            continue   # não parece ano fabricação/modelo (ex.: datas, parcelas)
+        limite = (time.localtime().tm_year % 100) + 1
+        return str(2000 + mod if mod <= limite else 1900 + mod)
+    return ""
+
+
+def tem_ano(texto):
+    return bool(RE_ANO.search(texto) or ano_curto(texto))
 
 # ---------------------------------------------------------------
 # ENDEREÇOS DE DADOS (para lojas que carregam por JavaScript, como a Madri)
@@ -177,7 +196,7 @@ def extrair_veiculos(html, base_url):
         for u, a in urls.items():
             card = achar_card(a, k, base_url)
             texto = card.get_text(" ", strip=True)
-            if RE_ANO.search(texto) and ("R$" in texto or "km" in texto.lower()):
+            if tem_ano(texto) and ("R$" in texto or "km" in texto.lower()):
                 achados.append((u, a, card))
         if len(achados) > len(melhores):
             melhores = achados
@@ -202,11 +221,26 @@ def extrair_veiculos(html, base_url):
         ano = ""
         el_ano = card.find(class_=RE_CLASSE_ANO)
         if el_ano:
-            m = RE_ANO.search(el_ano.get_text(" ", strip=True))
-            ano = m.group(0) if m else ""
+            t_ano = el_ano.get_text(" ", strip=True)
+            m = RE_ANO.search(t_ano)
+            ano = m.group(0) if m else ano_curto(t_ano)
         if not ano:
             m = RE_ANO_PAR.search(texto)
             ano = m.group(1) if m else (RE_ANO.search(texto) or [""])[0]
+        if not ano:
+            ano = ano_curto(texto)
+        if not ano:
+            m = RE_ANO_URL.search(u)
+            ano = m.group(1) if m else ""
+
+        # o título veio só com a marca? completa com o nome que está no link
+        # (ex.: .../veiculo/1244925/nissan-march-s-1-0-12v-flex-5p-2018)
+        if not re.sub(r"[\W_]+", "", RE_MARCA.sub("", titulo)):
+            slug = urlparse(u).path.rstrip("/").split("/")[-1]
+            slug = RE_ANO_URL.sub("", "/" + slug).lstrip("/")
+            slug = re.sub(r"(?<![\d.])(\d)-(\d)(?!\d)", r"\1.\2", slug).replace("-", " ").replace("_", " ")
+            if len(slug.split()) >= 2:
+                titulo = slug.upper()
 
         mm = RE_MARCA.search(titulo) or RE_MARCA.search(texto)
         km = re.search(r"([\d.]+)\s*km", texto, re.I)
